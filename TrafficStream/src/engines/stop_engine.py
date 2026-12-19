@@ -9,8 +9,10 @@ from src.utils.metrics import masked_rmse
 from src.utils.metrics import compute_all_metrics
 
 import os
-os.environ['CUDA_LAUNCH_BLOCKING'] = '1'
-torch.autograd.set_detect_anomaly(True)
+if os.environ.get('STOP_CUDA_LAUNCH_BLOCKING') == '1':
+    os.environ['CUDA_LAUNCH_BLOCKING'] = '1'
+if os.environ.get('STOP_DETECT_ANOMALY') == '1':
+    torch.autograd.set_detect_anomaly(True)
 
 class STOPEngine():
     def __init__(self, device, model, optimizer, scheduler, 
@@ -301,7 +303,7 @@ class STOPEngine():
             test_rmse = []
             ## Fix
             preds1 = preds[..., :-self._node_sood_num] if self._node_sood_num else preds
-            labels1 = labels[..., :-self._node_sood_num]  if self._node_sood_num else preds
+            labels1 = labels[..., :-self._node_sood_num] if self._node_sood_num else labels
             mask_value1 = torch.tensor(0)
             if labels1.min() < 1:
                 mask_value1 = labels1.min()
