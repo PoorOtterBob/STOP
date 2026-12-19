@@ -8,6 +8,7 @@ import torch
 torch.set_num_threads(3)
 
 from src.models.stop import STOP, MLP
+from src.models.genpu import GenPU
 from src.engines.stop_engine import Engine
 from src.utils.args import get_star_config
 from src.utils.dataset import load_dataset
@@ -123,9 +124,19 @@ def main():
                                                      milestones=[30, 80, 160], 
                                                      gamma=0.5)
 
-    s_mask = None
-    optimizer_s = None
-    scheduler_s = None
+    if args.use_genpu and args.mode == 'train':
+        s_mask = GenPU(
+            num_nodes=len(node_training),
+            num_cores=args.core,
+            num_units=args.K_s,
+            drop_ratio=args.s_sample_ratio,
+        ).to(device)
+        optimizer_s = torch.optim.Adam(s_mask.parameters(), lr=args.genpu_lr)
+        scheduler_s = None
+    else:
+        s_mask = None
+        optimizer_s = None
+        scheduler_s = None
     if args.checkall:
         print('!!!!!!!!!!start check all!!!!!!!!!!!!!')
         for year in range(2015, 2018+1):

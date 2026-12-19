@@ -62,6 +62,23 @@ python experiments/stop/main.py --device cuda:0
 `--test_decrease_ratio` is the proportion of new nodes to be added to the test set relative to the training set.<br>
 `--checkyears` controls the years of data in test.<br>-->
 
+
+## 🧩 GenPU & Spatio-Temporal DRO
+
+The message perturbation mechanism (**GenPU**, Eq. 10–11, 13) and spatio-temporal **DRO** training loop (Eq. 12, Algorithm 2) have been restored from the ICML 2025 paper across `KnowAir`, `LargeST`, and `TrafficStream`:
+
+- `*/src/models/genpu.py`: `GenPU`, `dro_select`, and `genpu_loss` (`M = --K_s` learnable perturbation vectors, masking fraction `--s_sample_ratio`, `K = --core` ConAU replicas).
+- `*/src/models/stop.py`: `Core_Adaptive` applies the additive log-mask $G_i \in \{-\infty, 0\}^{K \times N}$ inside the aggregation softmax during training only; validation/test remain unperturbed (Algorithm 1).
+- `*/src/engines/stop_engine.py`: evaluates all `M` branches per batch, updates STOP parameters on the worst-case branch $L^* = \max_j L_j$ (DRO), and updates the worst-case GenPU every `--mask_patience` steps via REINFORCE ascent (`--genpu_lr`, corresponding to $\beta$ in Algorithm 2). Pass `--use_genpu 0` to disable GenPU+DRO for ablations.
+
+> **Note:** This is a paper-faithful re-implementation matching the original `s_mask, log_p_s = self.s_mask()` interface. Algorithm 2 in the paper writes the GenPU update line with a notation typo (`((1 - g_tilde_i) g_i^T - log ||exp g_i||_1)`); the implementation uses the exact differentiable categorical/multinomial log-probability `log_softmax(g_i)[keep_idx].sum()`.
+
+Run the standalone unit tests (CPU or CUDA, no external dataset required):
+
+```bash
+pytest tests/test_genpu_dro.py
+```
+
 ## ⚙️ Installation (uv)
 
 Dependencies are declared in [`pyproject.toml`](pyproject.toml) and managed with [uv](https://docs.astral.sh/uv/):

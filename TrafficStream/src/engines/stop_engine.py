@@ -1,3 +1,4 @@
+from src.models.genpu import dro_select, genpu_loss
 import time
 import torch
 import numpy as np
@@ -134,31 +135,63 @@ class STOPEngine():
             label = label[..., self._node_training, :]
             X, label = self._to_device(self._to_tensor([X, label]))
 
-            # t_mask, log_p_t = self.t_mask()
-            # s_mask, log_p_s = self.s_mask()
+            if self.s_mask is not None:
+                # Algorithm 2: sample M GenPU masks and optimize worst-case branch (DRO).
+                masks, _, log_probs = self.s_mask()
+                rng_states = []
+                branch_losses = []
+                with torch.no_grad():
+                    for g_mask in masks:
+                        cpu_rng = torch.get_rng_state()
+                        cuda_rng = torch.cuda.get_rng_state(X.device) if X.is_cuda else None
+                        rng_states.append((cpu_rng, cuda_rng))
+                        pred_j = self.model(X, s_mask=g_mask)
+                        pred_j, label_j = self._inverse_transform([pred_j, label], 0)
+                        mask_value = torch.tensor(0, device=label_j.device, dtype=label_j.dtype)
+                        if label_j.min() < 1:
+                            mask_value = label_j.min()
+                        branch_losses.append(self._loss_fn(pred_j, label_j, mask_value))
 
-            pred_corr = self.model(X)
-            pred_corr, label = self._inverse_transform([pred_corr, label], 0)
-
-            # handle the precision issue when performing inverse transform to label
-            mask_value = torch.tensor(0)
-            if label.min() < 1:
-                mask_value = label.min()
-            if self._iter_cnt == 0:
-                print('Check mask value', mask_value)
-            # loss_base, var_base = torch.var_mean(self._loss_fn(pred_base, label, mask_value))
-            # loss_corr, var_corr = torch.var_mean(self._loss_fn(pred_corr, label, mask_value))
-            
-            # loss_base = self._beta * loss_base + var_base
-            # loss_corr = self._beta * loss_corr + var_corr
-            loss = self._loss_fn(pred_corr, label, mask_value)
-        
-            
+                worst_idx, _ = dro_select(branch_losses)
+                cpu_rng, cuda_rng = rng_states[worst_idx]
+                torch.set_rng_state(cpu_rng)
+                if cuda_rng is not None:
+                    torch.cuda.set_rng_state(cuda_rng, X.device)
+                pred_j = self.model(X, s_mask=masks[worst_idx])
+                pred_corr, label = self._inverse_transform([pred_j, label], 0)
+                mask_value = torch.tensor(0, device=label.device, dtype=label.dtype)
+                if label.min() < 1:
+                    mask_value = label.min()
+                if self._iter_cnt == 0:
+                    print('Check mask value', mask_value)
+                loss = self._loss_fn(pred_corr, label, mask_value)
+            else:
+                pred_j = self.model(X)
+                pred_corr, label = self._inverse_transform([pred_j, label], 0)
+                mask_value = torch.tensor(0, device=label.device, dtype=label.dtype)
+                if label.min() < 1:
+                    mask_value = label.min()
+                if self._iter_cnt == 0:
+                    print('Check mask value', mask_value)
+                loss = self._loss_fn(pred_corr, label, mask_value)
 
             loss.backward()
             if self._clip_grad_value != 0:
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), self._clip_grad_value)
             self._optimizer.step()
+
+            self._mask_cnt += 1
+            if (
+                self.s_mask is not None
+                and self._optimizer_s is not None
+                and self._mask_cnt >= self._mask_patience
+            ):
+                # Algorithm 2: update worst-case GenPU g_{i*} via REINFORCE ascent.
+                self._optimizer_s.zero_grad()
+                g_loss = genpu_loss(log_probs[worst_idx], loss.detach())
+                g_loss.backward()
+                self._optimizer_s.step()
+                self._mask_cnt = 0
 
             mae = masked_mae(pred_corr, label, mask_value).item()
             mape = masked_mape(pred_corr, label, mask_value).item()
@@ -169,7 +202,6 @@ class STOPEngine():
             train_rmse.append(rmse)
 
             self._iter_cnt += 1
-            self._mask_cnt += 1
         return np.mean(train_loss), np.mean(train_mae), np.mean(train_mape), np.mean(train_rmse)
 
 
@@ -195,7 +227,8 @@ class STOPEngine():
                 self._lr_scheduler.step()
 
             # self._lr_scheduler_t.step()
-            # self._lr_scheduler_s.step()
+            if self._lr_scheduler_s is not None:
+                self._lr_scheduler_s.step()
 
             message = 'Epoch: {:03d}, Train Loss: {:.4f}, Train MAE: {:.4f}, Train RMSE: {:.4f}, Train MAPE: {:.4f}, Valid Loss: {:.4f}, Valid MAE: {:.4f}, Valid RMSE: {:.4f}, Valid MAPE: {:.4f}, Train Time: {:.4f}s/epoch, Valid Time: {:.4f}s, LR: {:.4e}'
             self._logger.info(message.format(epoch + 1, mtrain_loss, mtrain_mae, mtrain_rmse, mtrain_mape, \

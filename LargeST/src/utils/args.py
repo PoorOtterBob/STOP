@@ -41,6 +41,8 @@ def get_star_config():
     parser.add_argument('--K_s', type=int, default=3) # num of t_mask
     parser.add_argument('--t_sample_ratio', type=float, default=0.1) # ratio of mask
     parser.add_argument('--s_sample_ratio', type=float, default=0.2) # ratio of mask
+    parser.add_argument('--use_genpu', type=int, default=1) # enable GenPU + DRO during training
+    parser.add_argument('--genpu_lr', type=float, default=1e-2) # beta in Algorithm 2
 
     # For CPU
     parser.add_argument('--core', type=int, default=8)

@@ -198,11 +198,14 @@ class STOP(BaseModel):
         )
 
     
-    def forward(self, x, label=None, adj=None, ssie=None ): 
+    def forward(self, x, label=None, adj=None, ssie=None, s_mask=None): 
         if self.extra_type:
             h, z, y = self.stmodel(x, label)
 
-            h_res = self.backcast(z, ssie)
+            if isinstance(self.backcast, Core_Adaptive):
+                h_res = self.backcast(z, ssie, s_mask=s_mask)
+            else:
+                h_res = self.backcast(z, ssie)
             z_res = self.stmodel.module(h - h_res, label) if self.same else self.stmodel_detach.module(h - h_res, label)
             y_res = self.decoder(z_res)
             return y + y_res.transpose(1, -1)
@@ -240,14 +243,21 @@ class Core_Adaptive(nn.Module):
         self.norm = nn.BatchNorm2d(d_out)
 
 
-    def forward(self, input, ssie, adj=None, *args, **kwargs): 
+    def forward(self, input, ssie, adj=None, s_mask=None, *args, **kwargs): 
         input = input.permute(0, 3, 1, 2) # (b, f, t, n)
         b, f, t, n = input.shape
         q = self.value(input) # (b, f, t, n)
         q = torch.stack(torch.split(q, self.head_dim, dim=1), dim=1) # (b, f, t, n) = (b, hd, t, n) -> (b, h, d, t, n)
 
         affiliation = torch.einsum('hcd, bhdtn -> bhctn', self.cores, q).transpose(-2, -3) / self.head_dim**0.5 # (b, h, c, t, n) -> (b, h, t, c, n)
-        affiliation_node_to_core = torch.softmax(affiliation, dim=-1)
+        if s_mask is not None:
+            # Eq. 11: add GenPU log-mask G_i in {-inf, 0}^{K x N} to aggregation logits only.
+            mask = s_mask.to(device=affiliation.device, dtype=affiliation.dtype)
+            while mask.dim() < affiliation.dim():
+                mask = mask.unsqueeze(0)
+            affiliation_node_to_core = torch.softmax(affiliation + mask, dim=-1)
+        else:
+            affiliation_node_to_core = torch.softmax(affiliation, dim=-1)
         affiliation_core_to_node = torch.softmax(affiliation, dim=-2)
 
         v = torch.stack(torch.split(input, self.head_dim, dim=1), dim=1) # (b, f, t, n) -> (h, b, d', t, n)
